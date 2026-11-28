@@ -2,12 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, ArrowRight, BadgeCheck, Check, CloudUpload, Download, FileText, HandHeart, Plus, Trash2, UserRound } from 'lucide-react'
 import { AnimatePresence } from 'motion/react'
 import * as m from 'motion/react-m'
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useBlocker, useNavigate, useSearchParams } from 'react-router-dom'
 import { api, deleteResume, downloadPdf, uploadResume, type Me, type Profile as ProfileData, type ReferrerSettings, type ResumeInfo } from '../api'
 import { celebrate, failure, haptic, success } from '../feedback'
 import { meQuery, profileQuery, referrerSettingsQuery, resumeQuery } from '../queries'
-import { AnimatedNumber, Button, Card, Chip, ConfirmSheet, ErrorNote, OtpInput, PageTitle, ProgressRing, Segmented, SkeletonList, Switch } from '../ui'
+import { AnimatedNumber, Button, Card, Chip, ConfirmSheet, ErrorNote, OtpInput, PageTitle, ProgressRing, Segmented, Sheet, SkeletonList, Switch } from '../ui'
 
 const LOOKING_FOR = ['Frontend', 'Backend', 'Full Stack', 'Mobile', 'Data', 'ML / AI', 'DevOps', 'Cloud', 'QA', 'Design']
 const SKILLS = ['React', 'TypeScript', 'JavaScript', 'Node.js', 'Java', 'Spring Boot', 'Python', 'SQL', 'Kotlin', 'Flutter', 'Go', 'GCP', 'AWS', 'Docker', 'Kubernetes', 'TensorFlow', 'Firebase', 'Angular']
@@ -43,27 +43,35 @@ function PickChip({ on, onClick, children, disabled }: { on: boolean; onClick: (
   )
 }
 
+// Chips match regardless of case, so "SQL" and "sql" are the same chip (the backend dedupes the same way).
+const sameChip = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
+const hasChip = (list: string[], item: string) => list.some((v) => sameChip(v, item))
+
 function ChipPicker({ options, value, onChange, max, label }: { options: string[]; value: string[]; onChange: (v: string[]) => void; max: number; label: string }) {
   const [custom, setCustom] = useState('')
-  const all = Array.from(new Set([...options, ...value]))
+  // Presets show the selected spelling when one matches, then any other selected values, with no case-only repeats.
+  const all = [...options.map((o) => value.find((v) => sameChip(v, o)) ?? o), ...value]
+    .filter((item, i, list) => list.findIndex((other) => sameChip(other, item)) === i)
   const full = value.length >= max
   const toggle = (item: string) =>
-    onChange(value.includes(item) ? value.filter((v) => v !== item) : full ? value : [...value, item])
+    onChange(hasChip(value, item) ? value.filter((v) => !sameChip(v, item)) : full ? value : [...value, item])
   const addCustom = () => {
-    const item = custom.trim()
-    if (!item) return
-    if (full && !value.includes(item)) {
+    const typed = custom.trim()
+    if (!typed) return
+    if (full && !hasChip(value, typed)) {
       failure(new Error(`You can pick up to ${max}. Remove one first.`))
       return
     }
-    if (!value.includes(item)) onChange([...value, item])
+    // Typing "sql" selects the "SQL" preset instead of creating a second chip.
+    const item = options.find((o) => sameChip(o, typed)) ?? typed
+    if (!hasChip(value, item)) onChange([...value, item])
     setCustom('')
   }
   return (
     <div role="group" aria-label={label}>
       <div className="flex flex-wrap gap-2">
         {all.map((item) => {
-          const on = value.includes(item)
+          const on = hasChip(value, item)
           return <PickChip key={item} on={on} disabled={full && !on} onClick={() => toggle(item)}>{item}</PickChip>
         })}
       </div>
@@ -431,10 +439,14 @@ export default function ProfilePage({ me }: { me: Me }) {
   const [draft, setDraft] = useState<ProfileData | null>(null)
   const form = draft ?? data
   const dirty = Boolean(draft && data && JSON.stringify(draft) !== JSON.stringify(data))
+  const leavingAfterSave = useRef(false)
 
   useEffect(() => {
     if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault()
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = '' // older Chrome/Edge only show the refresh/close prompt when this is set
+    }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [dirty])
@@ -457,6 +469,8 @@ export default function ProfilePage({ me }: { me: Me }) {
       }),
     onSuccess: async (_, submitted) => {
       if (!me.hasProfile) {
+        // Saved, so the redirect below must not trigger the unsaved-changes prompt.
+        leavingAfterSave.current = true
         celebrate()
         success('Your profile is ready', 'Pick a company to ask for a referral.')
         qc.setQueryData(meQuery.queryKey, (old) => (old ? { ...old, hasProfile: true } : old))
@@ -476,6 +490,20 @@ export default function ProfilePage({ me }: { me: Me }) {
     },
   })
 
+  // Ask before in-app navigation (links, back/forward) drops unsaved edits. Switching profile tabs only
+  // changes the query string and keeps the draft, so it is not blocked.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    dirty && !leavingAfterSave.current && currentLocation.pathname !== nextLocation.pathname)
+  const leavePrompt = (
+    <Sheet open={blocker.state === 'blocked'} title="Leave without saving?" onClose={() => blocker.reset?.()}>
+      <p className="text-sm text-muted">You have unsaved changes to your profile. If you leave now, they will be lost.</p>
+      <div className="mt-5 grid grid-cols-2 gap-3">
+        <Button variant="ghost" onClick={() => blocker.reset?.()}>Stay</Button>
+        <Button variant="dangerSolid" onClick={() => blocker.proceed?.()}>Leave</Button>
+      </div>
+    </Sheet>
+  )
+
   if (!form) {
     return isError
       ? <ErrorNote message="Could not load your profile." onRetry={() => void refetch()} />
@@ -488,7 +516,7 @@ export default function ProfilePage({ me }: { me: Me }) {
   }
 
   if (!me.hasProfile) {
-    return <Onboarding me={me} form={form} set={set} onFinish={submit} saving={save.isPending} error={save.error?.message ?? null} />
+    return <><Onboarding me={me} form={form} set={set} onFinish={submit} saving={save.isPending} error={save.error?.message ?? null} />{leavePrompt}</>
   }
 
   const requested = params.get('tab')
@@ -563,6 +591,7 @@ export default function ProfilePage({ me }: { me: Me }) {
           </m.div>
         )}
       </AnimatePresence>
+      {leavePrompt}
     </div>
   )
 }

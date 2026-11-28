@@ -636,7 +636,7 @@ class CompanyReferralRequestFlowTests {
                 insertProfile(seekerId, null);
                 insertReferrer(referrerId, companyId, "resume-work-" + suffix + "@company.test");
 
-                byte[] pdf = new byte[]{'%', 'P', 'D', 'F', '-', '1', '.', '7'};
+                byte[] pdf = "%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n".getBytes();
                 resumes.upload(authentication(seekerEmail, "Resume Seeker"),
                         new MockMultipartFile("file", "candidate.pdf", "application/pdf", pdf));
 
@@ -651,7 +651,7 @@ class CompanyReferralRequestFlowTests {
                 requests.accept(authentication(referrerEmail, "Resume Referrer"), request.id(), new AcceptRequest(false, false));
                 assertEquals("candidate.pdf", resumes.downloadForReferrer(authentication(referrerEmail, "Resume Referrer"), request.id()).getFilename());
 
-                byte[] replacementPdf = new byte[]{'%', 'P', 'D', 'F', '-', '2', '.', '0'};
+                byte[] replacementPdf = "%PDF-2.0\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n".getBytes();
                 resumes.upload(authentication(seekerEmail, "Resume Seeker"),
                         new MockMultipartFile("file", "updated.pdf", "application/pdf", replacementPdf));
                 var originalSnapshot = resumes.downloadForReferrer(authentication(referrerEmail, "Resume Referrer"), request.id());
@@ -688,7 +688,7 @@ class CompanyReferralRequestFlowTests {
                 insertReferrer(referrerId, companyId, "retention-work-" + suffix + "@company.test");
                 resumes.upload(authentication(seekerEmail, "Retention Seeker"),
                         new MockMultipartFile("file", "retention.pdf", "application/pdf",
-                                new byte[]{'%', 'P', 'D', 'F', '-', '1', '.', '7'}));
+                                "%PDF-1.7\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n".getBytes()));
 
                 SeekerRequest request = requests.create(authentication(seekerEmail, "Retention Seeker"),
                         new CreateRequest(companyId, "Engineer", "https://jobs.example.test/engineer", "", true, false));

@@ -7,6 +7,7 @@ import com.referralportal.repository.jpa.ResumeFileJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResponseJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResumeJpaRepository;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
@@ -27,6 +28,9 @@ public class ResumeService {
 
     private static final long MAX_BYTES = 5L * 1024 * 1024; // 5 MB
     private static final String PDF = "application/pdf";
+    private static final byte[] PDF_HEADER = "%PDF-".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] PDF_EOF = "%%EOF".getBytes(StandardCharsets.US_ASCII);
+    private static final int PDF_EOF_SEARCH_WINDOW = 1024;
 
     @Autowired
     private UserService users;
@@ -99,9 +103,40 @@ public class ResumeService {
         resumes.deleteByUserId(userId);
     }
 
-    /** Magic-byte check: a real PDF starts with "%PDF". Content-Type from the browser is not trusted. */
+    /**
+     * Checks the bytes, never the filename or the browser's Content-Type: a PDF starts with the header
+     * "%PDF-&lt;major&gt;.&lt;minor&gt;" and ends with the "%%EOF" marker. Some tools append a newline or padding after
+     * the marker, so it is searched for in the last {@value #PDF_EOF_SEARCH_WINDOW} bytes. A text file, image or
+     * Word document renamed to .pdf has neither, and a text file that merely starts with "%PDF" has no "%%EOF".
+     */
     private static boolean looksLikePdf(byte[] data) {
-        return data.length >= 5 && data[0] == '%' && data[1] == 'P' && data[2] == 'D' && data[3] == 'F';
+        int versionAt = PDF_HEADER.length;
+        if (data.length < versionAt + 3 + PDF_EOF.length || !matchesAt(data, PDF_HEADER, 0)) {
+            return false;
+        }
+        if (!isDigit(data[versionAt]) || data[versionAt + 1] != '.' || !isDigit(data[versionAt + 2])) {
+            return false;
+        }
+        int searchFrom = Math.max(versionAt + 3, data.length - PDF_EOF_SEARCH_WINDOW);
+        for (int i = data.length - PDF_EOF.length; i >= searchFrom; i--) {
+            if (matchesAt(data, PDF_EOF, i)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesAt(byte[] data, byte[] expected, int offset) {
+        for (int i = 0; i < expected.length; i++) {
+            if (data[offset + i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isDigit(byte b) {
+        return b >= '0' && b <= '9';
     }
 
     private static String safeName(String original) {
