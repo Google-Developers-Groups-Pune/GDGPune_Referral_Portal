@@ -14,6 +14,8 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -29,8 +31,6 @@ public class ResumeService {
     private static final long MAX_BYTES = 5L * 1024 * 1024; // 5 MB
     private static final String PDF = "application/pdf";
     private static final byte[] PDF_HEADER = "%PDF-".getBytes(StandardCharsets.US_ASCII);
-    private static final byte[] PDF_EOF = "%%EOF".getBytes(StandardCharsets.US_ASCII);
-    private static final int PDF_EOF_SEARCH_WINDOW = 1024;
 
     @Autowired
     private UserService users;
@@ -56,7 +56,7 @@ public class ResumeService {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Could not read the uploaded file.");
         }
-        if (!looksLikePdf(data)) {
+        if (!isPdfDocument(data)) {
             throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Only PDF resumes are accepted.");
         }
         Instant uploadedAt = Instant.now();
@@ -104,26 +104,26 @@ public class ResumeService {
     }
 
     /**
-     * Checks the bytes, never the filename or the browser's Content-Type: a PDF starts with the header
-     * "%PDF-&lt;major&gt;.&lt;minor&gt;" and ends with the "%%EOF" marker. Some tools append a newline or padding after
-     * the marker, so it is searched for in the last {@value #PDF_EOF_SEARCH_WINDOW} bytes. A text file, image or
-     * Word document renamed to .pdf has neither, and a text file that merely starts with "%PDF" has no "%%EOF".
+     * Judges the bytes, never the filename or the browser's Content-Type. The file must start with the header
+     * "%PDF-&lt;major&gt;.&lt;minor&gt;" (a quick reject for text, images and Word files renamed to .pdf), and PDFBox must
+     * then parse it as a document with at least one readable page. Markers alone are not enough: a forged
+     * "%PDF-1.7\n%%EOF" has the right header and trailer but no catalog or pages, so it fails to parse.
+     * Password-protected PDFs are rejected too, since referrers could not open them.
      */
-    private static boolean looksLikePdf(byte[] data) {
+    private static boolean isPdfDocument(byte[] data) {
         int versionAt = PDF_HEADER.length;
-        if (data.length < versionAt + 3 + PDF_EOF.length || !matchesAt(data, PDF_HEADER, 0)) {
+        if (data.length < versionAt + 3 || !matchesAt(data, PDF_HEADER, 0)) {
             return false;
         }
         if (!isDigit(data[versionAt]) || data[versionAt + 1] != '.' || !isDigit(data[versionAt + 2])) {
             return false;
         }
-        int searchFrom = Math.max(versionAt + 3, data.length - PDF_EOF_SEARCH_WINDOW);
-        for (int i = data.length - PDF_EOF.length; i >= searchFrom; i--) {
-            if (matchesAt(data, PDF_EOF, i)) {
-                return true;
-            }
+        try (PDDocument document = Loader.loadPDF(data)) {
+            return document.getNumberOfPages() > 0 && document.getPage(0) != null;
+        } catch (IOException | RuntimeException e) {
+            // Unparseable, encrypted, or a page tree that does not hold together: not an acceptable PDF.
+            return false;
         }
-        return false;
     }
 
     private static boolean matchesAt(byte[] data, byte[] expected, int offset) {

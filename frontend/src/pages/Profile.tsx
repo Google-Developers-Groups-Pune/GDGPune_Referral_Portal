@@ -46,13 +46,16 @@ function PickChip({ on, onClick, children, disabled }: { on: boolean; onClick: (
 // Chips match regardless of case, so "SQL" and "sql" are the same chip (the backend dedupes the same way).
 const sameChip = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 const hasChip = (list: string[], item: string) => list.some((v) => sameChip(v, item))
+/** Keeps the first spelling of each chip, in order. */
+const distinctChips = (list: string[]) => list.filter((item, i) => list.findIndex((other) => sameChip(other, item)) === i)
 
 function ChipPicker({ options, value, onChange, max, label }: { options: string[]; value: string[]; onChange: (v: string[]) => void; max: number; label: string }) {
   const [custom, setCustom] = useState('')
   // Presets show the selected spelling when one matches, then any other selected values, with no case-only repeats.
-  const all = [...options.map((o) => value.find((v) => sameChip(v, o)) ?? o), ...value]
-    .filter((item, i, list) => list.findIndex((other) => sameChip(other, item)) === i)
-  const full = value.length >= max
+  const all = distinctChips([...options.map((o) => value.find((v) => sameChip(v, o)) ?? o), ...value])
+  // Older profiles can hold "Java", "java" and "JAVA"; they are one chip, so they count once towards the limit.
+  const selectedCount = distinctChips(value).length
+  const full = selectedCount >= max
   const toggle = (item: string) =>
     onChange(hasChip(value, item) ? value.filter((v) => !sameChip(v, item)) : full ? value : [...value, item])
   const addCustom = () => {
@@ -92,7 +95,7 @@ function ChipPicker({ options, value, onChange, max, label }: { options: string[
         />
         <Button variant="outline" disabled={!custom.trim()} onClick={addCustom}><Plus size={16} aria-hidden /> Add</Button>
       </div>
-      <p className="mt-2 text-xs tabular-nums text-muted">{value.length} of {max} selected</p>
+      <p className="mt-2 text-xs tabular-nums text-muted">{selectedCount} of {max} selected</p>
     </div>
   )
 }

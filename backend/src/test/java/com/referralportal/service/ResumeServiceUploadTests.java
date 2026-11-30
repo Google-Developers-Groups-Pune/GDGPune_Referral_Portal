@@ -13,10 +13,17 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.referralportal.PdfFixtures;
 import com.referralportal.repository.jpa.ResumeFileJpaRepository;
 import com.referralportal.user.CurrentUser;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
+import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -28,7 +35,13 @@ import org.springframework.web.server.ResponseStatusException;
 /** Resume uploads are judged by their bytes, not by the filename or the Content-Type the browser sends. */
 class ResumeServiceUploadTests {
 
-    private static final byte[] GENUINE_PDF = ("%PDF-1.7\n"
+    private static final byte[] GENUINE_PDF = PdfFixtures.resume("Jane Doe - Backend Engineer");
+
+    /** Has a valid header and an %%EOF trailer, but no catalog, page tree or pages. */
+    private static final byte[] FORGED_MARKERS_ONLY = "%PDF-1.7\n%%EOF\n".getBytes(StandardCharsets.US_ASCII);
+
+    /** Hand-written objects with a header and trailer, whose page tree holds no pages. */
+    private static final byte[] HAND_WRITTEN_NO_PAGES = ("%PDF-1.7\n"
             + "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
             + "2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
             + "xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n"
@@ -81,6 +94,32 @@ class ResumeServiceUploadTests {
     }
 
     @Test
+    void rejectsForgedPayloadWithOnlyHeaderAndEofMarker() {
+        // Regression (PR #10 review): header + %%EOF used to be enough to be stored as a resume.
+        assertRejected(HttpStatus.UNSUPPORTED_MEDIA_TYPE, pdfUpload("resume.pdf", "application/pdf", FORGED_MARKERS_ONLY));
+    }
+
+    @Test
+    void rejectsPdfStructureWithoutPages() {
+        assertRejected(HttpStatus.UNSUPPORTED_MEDIA_TYPE, pdfUpload("resume.pdf", "application/pdf", HAND_WRITTEN_NO_PAGES));
+        assertRejected(HttpStatus.UNSUPPORTED_MEDIA_TYPE, pdfUpload("resume.pdf", "application/pdf", PdfFixtures.withoutPages()));
+    }
+
+    @Test
+    void rejectsPasswordProtectedPdf() throws IOException {
+        byte[] locked;
+        try (PDDocument document = Loader.loadPDF(GENUINE_PDF); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            StandardProtectionPolicy policy = new StandardProtectionPolicy("owner-secret", "user-secret", new AccessPermission());
+            policy.setEncryptionKeyLength(128);
+            document.protect(policy);
+            document.save(out);
+            locked = out.toByteArray();
+        }
+
+        assertRejected(HttpStatus.UNSUPPORTED_MEDIA_TYPE, pdfUpload("resume.pdf", "application/pdf", locked));
+    }
+
+    @Test
     void rejectsTextFileRenamedToPdf() {
         byte[] text = "Jane Doe\nBackend engineer\nSkills: Java, SQL\n".getBytes(StandardCharsets.UTF_8);
 
@@ -120,7 +159,7 @@ class ResumeServiceUploadTests {
 
     @Test
     void rejectsTruncatedPdf() {
-        byte[] truncated = Arrays.copyOf(GENUINE_PDF, 40); // header present, rest of the file (and %%EOF) missing
+        byte[] truncated = Arrays.copyOf(GENUINE_PDF, GENUINE_PDF.length / 3); // header kept, pages and trailer cut off
 
         assertRejected(HttpStatus.UNSUPPORTED_MEDIA_TYPE, pdfUpload("resume.pdf", "application/pdf", truncated));
     }
