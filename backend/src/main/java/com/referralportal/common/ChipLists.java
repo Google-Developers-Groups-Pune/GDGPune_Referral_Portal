@@ -1,8 +1,9 @@
 package com.referralportal.common;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
@@ -20,7 +21,8 @@ public final class ChipLists {
         if (input == null) {
             return List.of();
         }
-        LinkedHashSet<String> out = new LinkedHashSet<>();
+        // Keyed by the lower-cased value so "SQL" and "sql" count once; the first spelling entered is kept.
+        LinkedHashMap<String, String> out = new LinkedHashMap<>();
         for (String raw : input) {
             String value = raw == null ? "" : raw.trim();
             if (value.isEmpty()) {
@@ -29,12 +31,12 @@ public final class ChipLists {
             if (!ALLOWED.matcher(value).matches()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, field + " contains an invalid value.");
             }
-            out.add(value);
+            out.putIfAbsent(value.toLowerCase(Locale.ROOT), value);
         }
         if (out.size() > maxItems) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Pick at most " + maxItems + " " + field + ".");
         }
-        return new ArrayList<>(out);
+        return new ArrayList<>(out.values());
     }
 
     public static String toJson(List<String> values) {

@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.referralportal.PdfFixtures;
 import com.referralportal.dto.ReferralRequestDtos.AcceptRequest;
 import com.referralportal.dto.ReferralRequestDtos.CreateRequest;
 import com.referralportal.dto.ReferralRequestDtos.ReferrerInboxItem;
@@ -636,7 +637,7 @@ class CompanyReferralRequestFlowTests {
                 insertProfile(seekerId, null);
                 insertReferrer(referrerId, companyId, "resume-work-" + suffix + "@company.test");
 
-                byte[] pdf = new byte[]{'%', 'P', 'D', 'F', '-', '1', '.', '7'};
+                byte[] pdf = PdfFixtures.resume("Candidate resume");
                 resumes.upload(authentication(seekerEmail, "Resume Seeker"),
                         new MockMultipartFile("file", "candidate.pdf", "application/pdf", pdf));
 
@@ -651,7 +652,7 @@ class CompanyReferralRequestFlowTests {
                 requests.accept(authentication(referrerEmail, "Resume Referrer"), request.id(), new AcceptRequest(false, false));
                 assertEquals("candidate.pdf", resumes.downloadForReferrer(authentication(referrerEmail, "Resume Referrer"), request.id()).getFilename());
 
-                byte[] replacementPdf = new byte[]{'%', 'P', 'D', 'F', '-', '2', '.', '0'};
+                byte[] replacementPdf = PdfFixtures.resume("Updated resume");
                 resumes.upload(authentication(seekerEmail, "Resume Seeker"),
                         new MockMultipartFile("file", "updated.pdf", "application/pdf", replacementPdf));
                 var originalSnapshot = resumes.downloadForReferrer(authentication(referrerEmail, "Resume Referrer"), request.id());
@@ -688,7 +689,7 @@ class CompanyReferralRequestFlowTests {
                 insertReferrer(referrerId, companyId, "retention-work-" + suffix + "@company.test");
                 resumes.upload(authentication(seekerEmail, "Retention Seeker"),
                         new MockMultipartFile("file", "retention.pdf", "application/pdf",
-                                new byte[]{'%', 'P', 'D', 'F', '-', '1', '.', '7'}));
+                                PdfFixtures.resume("Retention resume")));
 
                 SeekerRequest request = requests.create(authentication(seekerEmail, "Retention Seeker"),
                         new CreateRequest(companyId, "Engineer", "https://jobs.example.test/engineer", "", true, false));

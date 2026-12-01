@@ -7,12 +7,15 @@ import com.referralportal.repository.jpa.ResumeFileJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResponseJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResumeJpaRepository;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -27,6 +30,7 @@ public class ResumeService {
 
     private static final long MAX_BYTES = 5L * 1024 * 1024; // 5 MB
     private static final String PDF = "application/pdf";
+    private static final byte[] PDF_HEADER = "%PDF-".getBytes(StandardCharsets.US_ASCII);
 
     @Autowired
     private UserService users;
@@ -52,7 +56,7 @@ public class ResumeService {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Could not read the uploaded file.");
         }
-        if (!looksLikePdf(data)) {
+        if (!isPdfDocument(data)) {
             throw new ResponseStatusException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Only PDF resumes are accepted.");
         }
         Instant uploadedAt = Instant.now();
@@ -99,9 +103,40 @@ public class ResumeService {
         resumes.deleteByUserId(userId);
     }
 
-    /** Magic-byte check: a real PDF starts with "%PDF". Content-Type from the browser is not trusted. */
-    private static boolean looksLikePdf(byte[] data) {
-        return data.length >= 5 && data[0] == '%' && data[1] == 'P' && data[2] == 'D' && data[3] == 'F';
+    /**
+     * Judges the bytes, never the filename or the browser's Content-Type. The file must start with the header
+     * "%PDF-&lt;major&gt;.&lt;minor&gt;" (a quick reject for text, images and Word files renamed to .pdf), and PDFBox must
+     * then parse it as a document with at least one readable page. Markers alone are not enough: a forged
+     * "%PDF-1.7\n%%EOF" has the right header and trailer but no catalog or pages, so it fails to parse.
+     * Password-protected PDFs are rejected too, since referrers could not open them.
+     */
+    private static boolean isPdfDocument(byte[] data) {
+        int versionAt = PDF_HEADER.length;
+        if (data.length < versionAt + 3 || !matchesAt(data, PDF_HEADER, 0)) {
+            return false;
+        }
+        if (!isDigit(data[versionAt]) || data[versionAt + 1] != '.' || !isDigit(data[versionAt + 2])) {
+            return false;
+        }
+        try (PDDocument document = Loader.loadPDF(data)) {
+            return document.getNumberOfPages() > 0 && document.getPage(0) != null;
+        } catch (IOException | RuntimeException e) {
+            // Unparseable, encrypted, or a page tree that does not hold together: not an acceptable PDF.
+            return false;
+        }
+    }
+
+    private static boolean matchesAt(byte[] data, byte[] expected, int offset) {
+        for (int i = 0; i < expected.length; i++) {
+            if (data[offset + i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isDigit(byte b) {
+        return b >= '0' && b <= '9';
     }
 
     private static String safeName(String original) {
