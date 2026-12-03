@@ -24,7 +24,10 @@ function describe(n: AppNotification): string {
     case 'referral_accepted':
       return `Your referral request at ${company} was accepted`
     case 'referral_submitted':
-      return `Your referral at ${company} was submitted and is being verified`
+      // Older notifications have no "screenshot" field; they were always sent with one.
+      return n.payload.screenshot === false
+        ? `Your referral at ${company} was submitted`
+        : `Your referral at ${company} was submitted and is being verified`
     case 'referral_confirmed':
       return n.payload.creditAwarded === true
         ? `Your referral at ${company} was verified. You earned a request credit`

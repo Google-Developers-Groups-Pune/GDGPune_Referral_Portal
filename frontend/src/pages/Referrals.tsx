@@ -13,7 +13,7 @@ import { Avatar, Button, Card, Chip, ConfirmSheet, EmptyState, ErrorNote, PageTi
 type RequestAction =
   | { kind: 'accept'; requestId: number; shareReferrerEmail: boolean; shareReferrerPhone: boolean }
   | { kind: 'decline' | 'cancel' | 'continue'; requestId: number }
-  | { kind: 'submitted'; requestId: number; file: File }
+  | { kind: 'submitted'; requestId: number; file: File | null }
 
 type CardProps = {
   act: (action: RequestAction) => void
@@ -38,6 +38,11 @@ const statuses: Record<string, { text: string; tone: number }> = {
 
 function label(status: string) {
   return statuses[status] ?? { text: status, tone: 0 }
+}
+
+/** The seeker's wording: a referrer's submission reads as "Submitted", whether or not a screenshot awaits review. */
+function seekerLabel(status: string) {
+  return status === 'submitted' ? { text: 'Submitted', tone: 3 } : label(status)
 }
 
 function isRunning(running: RequestAction | null, kind: RequestAction['kind'], requestId: number) {
@@ -111,11 +116,13 @@ function expiryText(iso: string) {
 
 function SeekerRequestCard({ request, act, running, index }: CardProps & { request: SeekerReferralRequest; index: number }) {
   const [confirmCancel, setConfirmCancel] = useState(false)
-  const requestStatus = request.status === 'closed' && request.responses.length > 0
-    ? { text: 'Invitations closed', tone: 3 }
+  const step = progressOf(request)
+  // Once a referrer submits (or an admin verifies), that is what the seeker tracks, not the invitation state.
+  const requestStatus = step === 3 ? { text: 'Verified', tone: 3 }
+    : step === 2 ? { text: 'Submitted', tone: 3 }
+    : request.status === 'closed' && request.responses.length > 0 ? { text: 'Invitations closed', tone: 3 }
     : label(request.status)
   const waiting = request.status === 'open' || request.status === 'no_acceptances'
-  const step = progressOf(request)
   const over = request.status === 'expired' || (request.status === 'closed' && request.responses.length === 0)
   return (
     <Card index={index} className="space-y-4">
@@ -150,7 +157,7 @@ function SeekerRequestCard({ request, act, running, index }: CardProps & { reque
         <div className="space-y-2">
           <p className="text-xs font-bold uppercase tracking-wide text-muted">Employees who accepted</p>
           {request.responses.map((response) => {
-            const responseStatus = label(response.status)
+            const responseStatus = seekerLabel(response.status)
             return (
               <div key={response.responseId} className="space-y-3 rounded-2xl bg-page p-3">
                 <div className="flex items-center gap-2.5">
@@ -165,7 +172,9 @@ function SeekerRequestCard({ request, act, running, index }: CardProps & { reque
                 {response.status === 'submitted' && (
                   <p className="flex items-start gap-2 text-xs text-muted">
                     <ShieldCheck size={14} className="mt-0.5 shrink-0" aria-hidden />
-                    <span>They uploaded proof of submission. An admin is verifying it now. Nothing is needed from you.</span>
+                    <span>{response.verificationPending
+                      ? 'They uploaded proof of submission. An admin is verifying it now. Nothing is needed from you.'
+                      : 'They marked your referral as submitted in their company’s system. Nothing is needed from you.'}</span>
                   </p>
                 )}
               </div>
@@ -195,8 +204,11 @@ function SeekerRequestCard({ request, act, running, index }: CardProps & { reque
 const SCREENSHOT_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 
-/** The referrer marks the referral submitted by uploading proof, which an admin then verifies. */
-function ScreenshotSubmit({ item, act, running }: CardProps & { item: ReferralRequestInboxItem }) {
+/**
+ * The referrer marks the referral submitted, optionally with a screenshot an admin then verifies. Once it is
+ * submitted without one ("addProof"), the same panel sends a screenshot later, and then a screenshot is required.
+ */
+function ScreenshotSubmit({ item, act, running, addProof = false }: CardProps & { item: ReferralRequestInboxItem; addProof?: boolean }) {
   const [chosen, setChosen] = useState<{ file: File; preview: string } | null>(null)
   const [dragging, setDragging] = useState(false)
   const inputId = `screenshot-${item.responseId}`
@@ -214,7 +226,8 @@ function ScreenshotSubmit({ item, act, running }: CardProps & { item: ReferralRe
   const pick = (picked: File | undefined) => {
     if (!picked) return
     // Checked here for an instant answer; the server still checks the file itself.
-    if (!SCREENSHOT_TYPES.includes(picked.type)) failure(new Error('Upload the screenshot as a PNG, JPEG or WebP image.'))
+    if (picked.size === 0) failure(new Error('The screenshot file is empty. Choose another file.'))
+    else if (!SCREENSHOT_TYPES.includes(picked.type)) failure(new Error('Upload the screenshot as a PNG, JPEG or WebP image.'))
     else if (picked.size > MAX_SCREENSHOT_BYTES) failure(new Error('The screenshot must be 5 MB or smaller.'))
     else setChosen({ file: picked, preview: URL.createObjectURL(picked) })
   }
@@ -222,9 +235,9 @@ function ScreenshotSubmit({ item, act, running }: CardProps & { item: ReferralRe
   return (
     <div className="space-y-3 rounded-2xl border border-line p-4">
       <div>
-        <p className="text-sm font-bold">Submitted it? Upload a screenshot as proof</p>
+        <p className="text-sm font-bold">{addProof ? 'Add a screenshot to get it verified' : 'Submitted it? Mark it submitted'}</p>
         <p className="mt-0.5 text-xs text-muted">
-          Show the referral in your employer’s system with the candidate’s name and role visible. Blur anything confidential. An admin checks it before the referral counts and any credit is given.
+          {!addProof && 'A screenshot is optional. '}Show the referral in your employer’s system with the candidate’s name and role visible. Blur anything confidential. An admin checks it before the referral counts and any credit is given{addProof ? '.' : '; without one, the seeker still sees it as submitted.'}
         </p>
       </div>
       <label
@@ -246,7 +259,7 @@ function ScreenshotSubmit({ item, act, running }: CardProps & { item: ReferralRe
         ) : (
           <>
             <ImageUp size={24} aria-hidden />
-            <span>Choose or drop a screenshot</span>
+            <span>Choose or drop a screenshot{addProof ? '' : ' (optional)'}</span>
             <span className="text-xs font-normal">PNG, JPEG or WebP, up to 5 MB</span>
           </>
         )}
@@ -270,11 +283,11 @@ function ScreenshotSubmit({ item, act, running }: CardProps & { item: ReferralRe
       <Button
         variant="success"
         className="w-full"
-        disabled={!file || running !== null}
+        disabled={(addProof && !file) || running !== null}
         loading={isRunning(running, 'submitted', item.requestId)}
-        onClick={() => file && act({ kind: 'submitted', requestId: item.requestId, file })}
+        onClick={() => act({ kind: 'submitted', requestId: item.requestId, file })}
       >
-        Mark submitted and send for verification
+        {addProof ? 'Send screenshot for verification' : file ? 'Mark submitted and send for verification' : 'Mark submitted without a screenshot'}
       </Button>
     </div>
   )
@@ -409,11 +422,27 @@ function ReferrerInboxCard({ item, act, running, index }: CardProps & { item: Re
           <ScreenshotSubmit item={item} act={act} running={running} />
         </div>
       )}
-      {item.status === 'submitted' && (
+      {item.status === 'submitted' && item.evidenceStatus === 'pending' && (
         <p className="flex items-start gap-2 text-sm text-muted">
           <ShieldCheck size={16} className="mt-0.5 shrink-0 text-primary" aria-hidden />
           <span>An admin is verifying your screenshot. If you can earn a credit, you get it once the screenshot is approved.</span>
         </p>
+      )}
+      {item.status === 'submitted' && item.evidenceStatus !== 'pending' && (
+        <div className="space-y-3 border-t border-line pt-4">
+          {item.evidenceStatus === 'rejected' ? (
+            <div role="alert" className="flex items-start gap-2.5 rounded-2xl bg-gred/10 p-3 text-sm text-danger">
+              <ShieldAlert size={17} className="mt-0.5 shrink-0" aria-hidden />
+              <span className="min-w-0 break-words"><b>Your screenshot was not accepted.</b> {item.evidenceNote} The referral stays submitted. Upload a new screenshot to get it verified.</span>
+            </div>
+          ) : (
+            <p className="flex items-start gap-2 text-sm text-muted">
+              <ShieldCheck size={16} className="mt-0.5 shrink-0 text-primary" aria-hidden />
+              <span>Marked submitted without a screenshot. The seeker can see it. It stays unverified, and earns no credit, until an admin approves a screenshot.</span>
+            </p>
+          )}
+          <ScreenshotSubmit item={item} act={act} running={running} addProof />
+        </div>
       )}
       <ConfirmSheet
         open={confirmDecline}
@@ -477,7 +506,8 @@ export default function ReferralsPage() {
           break
         case 'submitted':
           celebrate()
-          success('Sent for verification', 'An admin will check your screenshot.')
+          if (input.file) success('Sent for verification', 'An admin will check your screenshot.')
+          else success('Marked submitted', 'The seeker can see it. Add a screenshot any time to get it verified.')
           break
         case 'continue':
           success('Request reopened', 'Other verified referrers can see it now.')

@@ -139,7 +139,8 @@ removes expired pending rows.
    `3-6`, `6+`), skills chips, roles-wanted chips, GitHub/LinkedIn links, and the
    "hide my profile from people at my own company" checkbox (defaults **on**).
 2. `ProfileService.save()` validates the experience level against a fixed set, and cleans
-   the chip lists via `ChipLists.clean()` (caps skills at 12 items, roles at 6, trims/dedupes).
+   the chip lists via `ChipLists.clean()` (caps skills at 20 items, roles at 6, trims/dedupes
+   case-insensitively).
 3. `ProfileRepository.save()` upserts the `Profile` entity (find-by-id then update, or build
    new) and saves it via `ProfileJpaRepository`:
    - `user_id` (`@Id`, also the FK to `users.id` via `@MapsId`)
@@ -290,11 +291,15 @@ requests use a separate request/response lifecycle.
 
 **Submission, admin verification, and earned credits:**
 - An accepting referrer marks the referral submitted after using their company's internal
-  process, by uploading a screenshot as evidence (`POST /api/referral-requests/{id}/submitted`,
-  multipart field `screenshot`: PNG, JPEG or WebP up to 5 MB, type checked from the file's bytes).
-  The screenshot is stored in `referral_submission_evidence` (V12) with review status `pending`,
-  and the response becomes `submitted`. The app does not submit candidates to an employer's
-  internal system.
+  process (`POST /api/referral-requests/{id}/submitted`), optionally with a screenshot as evidence
+  (multipart field `screenshot`: PNG, JPEG or WebP up to 5 MB, type checked from the file's bytes).
+  The response becomes `submitted` either way, and the seeker's request card shows "Submitted".
+  A screenshot is stored in `referral_submission_evidence` (V12) with review status `pending`.
+  The app does not submit candidates to an employer's internal system.
+- Without a screenshot the referral is **submitted but unverified**: nothing goes to the admin
+  queue, so it is never confirmed and earns no credit. The referrer can send a screenshot later
+  (same endpoint); it then goes to review as below, without resubmitting or notifying the seeker
+  again.
 - An admin reviews the screenshot in the admin dashboard (§10). The seeker no longer confirms.
   - **Approve:** the response becomes `confirmed`, a `referrals` row is created, and the referrer
     can earn one bonus request credit, at most two per rolling 30 days. Credits expire after
@@ -303,6 +308,9 @@ requests use a separate request/response lifecycle.
     window (`accepted_at` resets, reminders restart), and the referrer sees the reason and can
     upload a new screenshot, which replaces the old one. If they never do, the normal assignment
     timeout applies: the seeker can continue with other referrers or get the allowance back.
+    Exception: if the referral was marked submitted without a screenshot and the screenshot came
+    later, only the screenshot is rejected. Submission and verification are separate, so the
+    referral stays `submitted` (keeping `submitted_at`), and the referrer may upload another.
   - An admin cannot review a referral in which they are the seeker or the referrer.
   - Each review names the screenshot's SHA-256. If the referrer has replaced it since the admin
     opened it, the review is refused (409) so nobody approves an image they did not see.
@@ -310,7 +318,8 @@ requests use a separate request/response lifecycle.
     roles. A second submission is refused, and a second approval is refused as a backstop.
   - While a screenshot waits for review, the other referrers' invitations stay open even if the
     request window ends, so a rejection can still lead to the seeker continuing with them.
-    Approval closes them once the window has ended.
+    Approval closes them once the window has ended. A referral submitted without a screenshot has
+    nothing under review, so it does not hold them open.
 - Uploads must be complete images: header, dimensions (max 20,000 px a side) and an intact ending
   are checked without decoding the pixels.
 - This referral allowance is separate from the legacy meeting budget.

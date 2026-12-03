@@ -10,6 +10,8 @@ import { meQuery, profileQuery, referrerSettingsQuery, resumeQuery } from '../qu
 import { AnimatedNumber, Button, Card, Chip, ConfirmSheet, ErrorNote, OtpInput, PageTitle, ProgressRing, Segmented, Sheet, SkeletonList, Switch } from '../ui'
 
 const LOOKING_FOR = ['Frontend', 'Backend', 'Full Stack', 'Mobile', 'Data', 'ML / AI', 'DevOps', 'Cloud', 'QA', 'Design']
+// Distinct skills a profile may list. Keep in step with ProfileService.MAX_SKILLS on the backend.
+const MAX_SKILLS = 20
 const SKILLS = ['React', 'TypeScript', 'JavaScript', 'Node.js', 'Java', 'Spring Boot', 'Python', 'SQL', 'Kotlin', 'Flutter', 'Go', 'GCP', 'AWS', 'Docker', 'Kubernetes', 'TensorFlow', 'Firebase', 'Angular']
 const LEVELS = [
   { value: 'student', label: 'Student' },
@@ -412,7 +414,7 @@ function Onboarding({ me, form, set, onFinish, saving, error }: SectionProps & {
             <Card index={1}><p className="mb-3 text-sm font-bold">Looking for</p><ChipPicker label="Looking for" options={LOOKING_FOR} value={form.rolesWanted} onChange={(v) => set('rolesWanted', v)} max={6} /></Card>
           </>
         )}
-        {step === 1 && <Card><p className="mb-3 text-sm font-bold">Skills</p><ChipPicker label="Skills" options={SKILLS} value={form.skills} onChange={(v) => set('skills', v)} max={12} /></Card>}
+        {step === 1 && <Card><p className="mb-3 text-sm font-bold">Skills</p><ChipPicker label="Skills" options={SKILLS} value={form.skills} onChange={(v) => set('skills', v)} max={MAX_SKILLS} /></Card>}
         {step === 2 && <><Card><PitchField form={form} set={set} /></Card><Card index={1}><LinkFields form={form} set={set} /></Card></>}
         {step === 3 && <><ResumeCard /><Card index={1}><PrivacyField form={form} set={set} /></Card><ReferrerSection /></>}
       </div>
@@ -569,7 +571,7 @@ export default function ProfilePage({ me }: { me: Me }) {
           >
             <Card><p className="mb-3 text-sm font-bold">Experience</p><LevelPicker form={form} set={set} /></Card>
             <Card index={1}><p className="mb-3 text-sm font-bold">Looking for</p><ChipPicker label="Looking for" options={LOOKING_FOR} value={form.rolesWanted} onChange={(v) => set('rolesWanted', v)} max={6} /></Card>
-            <Card index={2}><p className="mb-3 text-sm font-bold">Skills</p><ChipPicker label="Skills" options={SKILLS} value={form.skills} onChange={(v) => set('skills', v)} max={12} /></Card>
+            <Card index={2}><p className="mb-3 text-sm font-bold">Skills</p><ChipPicker label="Skills" options={SKILLS} value={form.skills} onChange={(v) => set('skills', v)} max={MAX_SKILLS} /></Card>
             <Card index={3}><PitchField form={form} set={set} /></Card>
             <Card index={4}><LinkFields form={form} set={set} /></Card>
             <Card index={5}><PrivacyField form={form} set={set} /></Card>

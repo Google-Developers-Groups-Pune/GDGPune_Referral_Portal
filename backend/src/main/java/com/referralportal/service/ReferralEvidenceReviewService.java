@@ -202,22 +202,43 @@ public class ReferralEvidenceReviewService {
         ReferralSubmissionEvidence evidence = locked.evidence();
         Instant now = Instant.now();
 
+        boolean submittedBeforeScreenshot = wasSubmittedBeforeScreenshot(response, evidence);
         evidence.setReviewStatus(ReferralSubmissionEvidence.REJECTED);
         evidence.setReviewedBy(admin);
         evidence.setReviewedAt(now);
         evidence.setReviewNote(reason.length() > 500 ? reason.substring(0, 500) : reason);
         evidenceRows.save(evidence);
 
-        // Back to the referrer with a fresh assignment window: reminders and the four-day timeout restart.
-        response.setStatus("accepted");
-        response.setSubmittedAt(null);
-        response.setAcceptedAt(now);
-        response.setRemindersSent((short) 0);
-        response.setLastRemindedAt(null);
-        responses.save(response);
-        notifications.evidenceRejected(response, evidence.getReviewNote());
+        if (!submittedBeforeScreenshot) {
+            // The submission rested on this screenshot: back to the referrer with a fresh assignment window
+            // (reminders and the four-day timeout restart).
+            response.setStatus("accepted");
+            response.setSubmittedAt(null);
+            response.setAcceptedAt(now);
+            response.setRemindersSent((short) 0);
+            response.setLastRemindedAt(null);
+            responses.save(response);
+        }
+        // Otherwise the referral was marked submitted on its own, without a screenshot, and this one only asked for
+        // verification. Submission and verification are separate: the referral stays submitted (and keeps its
+        // submitted_at); only the screenshot is rejected, and the referrer may upload another.
+        notifications.evidenceRejected(response, evidence.getReviewNote(), submittedBeforeScreenshot);
         return Map.of("status", response.getStatus());
     }
+
+    /**
+     * True when the referral was marked submitted without a screenshot and this screenshot was added later. When a
+     * screenshot is sent with the submission both are stamped with the same instant. {@code submitted_at} is a
+     * whole-second TIMESTAMP (MySQL rounds or truncates the fraction) while {@code uploaded_at} keeps microseconds,
+     * so in that case they differ by less than a second. A screenshot added later is a separate action by the
+     * referrer, so anything uploaded more than {@link #LATER_SCREENSHOT_GAP} after the submission was added later.
+     */
+    private static boolean wasSubmittedBeforeScreenshot(ReferralRequestResponse response, ReferralSubmissionEvidence evidence) {
+        return response.getSubmittedAt() != null && evidence.getUploadedAt() != null
+                && evidence.getUploadedAt().isAfter(response.getSubmittedAt().plus(LATER_SCREENSHOT_GAP));
+    }
+
+    private static final java.time.Duration LATER_SCREENSHOT_GAP = java.time.Duration.ofSeconds(1);
 
     /** Locks request, then response, then evidence: the same order the rest of the referral flow uses. */
     private Locked lockForReview(User admin, long responseId, String expectedSha256) {

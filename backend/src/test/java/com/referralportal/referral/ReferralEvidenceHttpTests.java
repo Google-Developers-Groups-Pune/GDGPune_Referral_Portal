@@ -2,6 +2,7 @@ package com.referralportal.referral;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.authentication;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -97,9 +98,6 @@ class ReferralEvidenceHttpTests {
 
         mvc.perform(multipart(submitUrl).file(screenshot).with(authentication(auth(referrerEmail))))
                 .andExpect(status().isForbidden()); // no CSRF token
-        mvc.perform(multipart(submitUrl).with(csrf()).with(authentication(auth(referrerEmail))))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Attach a screenshot of the submitted referral."));
         mvc.perform(multipart(submitUrl).file(screenshot).with(csrf()).with(authentication(auth(referrerEmail))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("submitted"));
@@ -153,6 +151,49 @@ class ReferralEvidenceHttpTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("confirmed"))
                 .andExpect(jsonPath("$.creditAwarded").value(true));
+    }
+
+    @Test
+    void referrerCanSubmitWithoutScreenshotAndSeekerSeesItSubmitted() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String seekerEmail = "noshot-seeker-" + suffix + "@example.test";
+        String referrerEmail = "noshot-referrer-" + suffix + "@example.test";
+        long seekerId = insertUser("No Shot Seeker", seekerEmail);
+        long referrerId = insertUser("No Shot Referrer", referrerEmail);
+        long companyId = insertCompany(suffix);
+        insertProfile(seekerId);
+        insertProfile(referrerId);
+        jdbc.sql("INSERT INTO referrer_profiles (user_id, company_id, work_email, verified_at, accepts_referral_requests) "
+                + "VALUES (?, ?, ?, CURRENT_TIMESTAMP, TRUE)").params(referrerId, companyId, "noshot-work-" + suffix + "@company.test").update();
+        SeekerRequest request = requests.create(auth(seekerEmail), new CreateRequest(companyId, "Platform Engineer",
+                "https://jobs.example.test/platform", "", true, false));
+        requests.accept(auth(referrerEmail), request.id(), new AcceptRequest(false, false));
+        long responseId = jdbc.sql("SELECT id FROM referral_request_responses WHERE request_id = ? AND referrer_id = ?")
+                .params(request.id(), referrerId).query(Long.class).single();
+        String submitUrl = "/api/referral-requests/" + request.id() + "/submitted";
+        String seekerResponse = "$[?(@.id == " + request.id() + ")].responses[0]";
+
+        // A multipart request with no screenshot part is accepted.
+        mvc.perform(multipart(submitUrl).with(csrf()).with(authentication(auth(referrerEmail))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("submitted"));
+        entityManager.flush();
+        mvc.perform(get("/api/referral-requests").with(authentication(auth(seekerEmail))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath(seekerResponse + ".status", hasItem("submitted")))
+                .andExpect(jsonPath(seekerResponse + ".verificationPending", hasItem(false)));
+        assertEquals(0L, jdbc.sql(
+                "SELECT COUNT(*) FROM referral_submission_evidence WHERE response_id = ?").param(responseId).query(Long.class).single());
+
+        // A screenshot sent afterwards goes to admin review; the referral stays submitted.
+        mvc.perform(multipart(submitUrl).file(new MockMultipartFile("screenshot", "proof.png", "image/png", PNG))
+                        .with(csrf()).with(authentication(auth(referrerEmail))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("submitted"));
+        entityManager.flush();
+        mvc.perform(get("/api/referral-requests").with(authentication(auth(seekerEmail))))
+                .andExpect(jsonPath(seekerResponse + ".status", hasItem("submitted")))
+                .andExpect(jsonPath(seekerResponse + ".verificationPending", hasItem(true)));
     }
 
     private OAuth2AuthenticationToken auth(String email) {
