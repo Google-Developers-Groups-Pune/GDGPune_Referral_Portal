@@ -28,6 +28,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -421,32 +422,38 @@ class CompanyReferralRequestFlowTests {
     }
 
     @Test
-    void rejectingAScreenshotAddedAfterSubmissionKeepsTheReferralSubmitted() {
+    void rejectingAScreenshotAddedImmediatelyAfterSubmissionKeepsTheReferralSubmitted() {
         Fixture f = acceptedReferral("latereject");
         var referrer = authentication(f.referrerEmail(), "Referrer");
         requests.markSubmitted(referrer, f.requestId(), null);
         entityManager.flush();
-        // The screenshot comes later, as a separate action: here a minute after the submission.
-        jdbc.sql("UPDATE referral_request_responses SET submitted_at = DATE_SUB(submitted_at, INTERVAL 1 MINUTE) WHERE id = ?")
-                .param(f.responseId()).update();
         entityManager.clear();
         var submitted = responses.findById(f.responseId()).orElseThrow();
         Instant submittedAt = submitted.getSubmittedAt();
         Instant acceptedAt = submitted.getAcceptedAt();
+        short remindersSent = submitted.getRemindersSent();
+        String expiresAt = column("company_referral_requests", "expires_at", f.requestId());
 
-        requests.markSubmitted(referrer, f.requestId(), screenshot()); // added later, for verification
+        // Uploaded straight away, well within a second of the submission.
+        requests.markSubmitted(referrer, f.requestId(), screenshot());
         entityManager.flush();
+        assertEquals(1, count("referral_submission_evidence", "response_id = ? AND uploaded_with_submission = FALSE", f.responseId()));
+        // Even identical timestamps do not matter: the flag recorded at upload decides.
+        jdbc.sql("UPDATE referral_submission_evidence e JOIN referral_request_responses rr ON rr.id = e.response_id "
+                + "SET e.uploaded_at = rr.submitted_at WHERE e.response_id = ?").param(f.responseId()).update();
         entityManager.clear();
         var admin = adminAuthentication(f.suffix());
         assertEquals("submitted", reject(admin, f.responseId(), "The candidate's name is not visible.").get("status"));
         entityManager.flush();
         entityManager.clear();
 
-        // Submission and verification are separate: only the screenshot is rejected.
+        // Submission and verification are separate: only the screenshot is rejected, and no deadline restarts.
         var response = responses.findById(f.responseId()).orElseThrow();
         assertEquals("submitted", response.getStatus());
         assertEquals(submittedAt, response.getSubmittedAt());
         assertEquals(acceptedAt, response.getAcceptedAt());
+        assertEquals(remindersSent, response.getRemindersSent());
+        assertEquals(expiresAt, column("company_referral_requests", "expires_at", f.requestId()));
         assertEquals(1, count("referral_submission_evidence", "response_id = ? AND review_status = 'rejected' "
                 + "AND review_note = 'The candidate''s name is not visible.'", f.responseId()));
         assertEquals(0, count("referral_request_credits", "user_id = ?", f.referrerId()));
@@ -488,21 +495,176 @@ class CompanyReferralRequestFlowTests {
     }
 
     @Test
-    void rejectingAScreenshotSentWithTheSubmissionStillRevertsDespiteSecondPrecision() {
-        Fixture f = acceptedReferral("rounding");
+    void rejectingAScreenshotSentWithTheSubmissionRevertsWhateverItsTimestamps() {
+        Fixture f = acceptedReferral("withshot");
         requests.markSubmitted(authentication(f.referrerEmail(), "Referrer"), f.requestId(), screenshot());
         entityManager.flush();
-        // Worst case of submitted_at's whole-second storage: the fraction dropped, so up to 0.999 s before the upload.
-        jdbc.sql("UPDATE referral_request_responses rr JOIN referral_submission_evidence e ON e.response_id = rr.id "
-                + "SET rr.submitted_at = DATE_FORMAT(e.uploaded_at, '%Y-%m-%d %H:%i:%s'), "
-                + "e.uploaded_at = DATE_ADD(DATE_FORMAT(e.uploaded_at, '%Y-%m-%d %H:%i:%s'), INTERVAL 999999 MICROSECOND) "
-                + "WHERE rr.id = ?").param(f.responseId()).update();
+        assertEquals(1, count("referral_submission_evidence", "response_id = ? AND uploaded_with_submission = TRUE", f.responseId()));
+        // An hour between submission and upload would have fooled a timestamp rule; the recorded flag does not care.
+        jdbc.sql("UPDATE referral_submission_evidence SET uploaded_at = DATE_ADD(uploaded_at, INTERVAL 1 HOUR) WHERE response_id = ?")
+                .param(f.responseId()).update();
         entityManager.clear();
 
         assertEquals("accepted", reject(adminAuthentication(f.suffix()), f.responseId(), "Not visible.").get("status"));
         entityManager.flush();
         entityManager.clear();
-        assertNull(responses.findById(f.responseId()).orElseThrow().getSubmittedAt());
+        var response = responses.findById(f.responseId()).orElseThrow();
+        assertNull(response.getSubmittedAt());
+        assertTrue(response.getAcceptedAt().isAfter(Instant.now().minus(1, ChronoUnit.HOURS))); // the existing fresh window
+    }
+
+    @Test
+    void repeatedLaterUploadsStayLaterAndNeverRevertTheSubmission() {
+        Fixture f = acceptedReferral("repeat");
+        var referrer = authentication(f.referrerEmail(), "Referrer");
+        var admin = adminAuthentication(f.suffix());
+        requests.markSubmitted(referrer, f.requestId(), null);
+        entityManager.flush();
+        entityManager.clear();
+        Instant submittedAt = responses.findById(f.responseId()).orElseThrow().getSubmittedAt();
+
+        requests.markSubmitted(referrer, f.requestId(), screenshot());
+        entityManager.flush();
+        String firstSha = currentSha(f.responseId());
+        // A second upload while the first is still under review is ignored, not swapped in under the admin.
+        requests.markSubmitted(referrer, f.requestId(), ScreenshotFixtures.upload("second.jpg", ScreenshotFixtures.JPEG));
+        entityManager.flush();
+        assertEquals(firstSha, currentSha(f.responseId()));
+
+        for (int round = 1; round <= 2; round++) {
+            entityManager.clear();
+            assertEquals("submitted", reject(admin, f.responseId(), "Round " + round + " not visible.").get("status"));
+            entityManager.flush();
+            entityManager.clear();
+            assertEquals("submitted", responses.findById(f.responseId()).orElseThrow().getStatus());
+            assertEquals(submittedAt, responses.findById(f.responseId()).orElseThrow().getSubmittedAt());
+            // The replacement is a later upload too.
+            requests.markSubmitted(referrer, f.requestId(), ScreenshotFixtures.upload("retry.jpg", ScreenshotFixtures.JPEG));
+            entityManager.flush();
+            assertEquals(1, count("referral_submission_evidence", "response_id = ? AND review_status = 'pending' "
+                    + "AND uploaded_with_submission = FALSE", f.responseId()));
+        }
+        entityManager.clear();
+        assertEquals("confirmed", approve(admin, f.responseId()).get("status"));
+    }
+
+    @Test
+    void screenshotAddedAfterAnEarlierRejectedSubmissionIsTrackedAsLater() {
+        Fixture f = acceptedReferral("again");
+        var referrer = authentication(f.referrerEmail(), "Referrer");
+        var admin = adminAuthentication(f.suffix());
+        // First a normal submission with a screenshot, rejected: back to accepted, as before.
+        requests.markSubmitted(referrer, f.requestId(), screenshot());
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals("accepted", reject(admin, f.responseId(), "Not visible.").get("status"));
+        entityManager.flush();
+        entityManager.clear();
+
+        // Then submitted without one (the old rejected row stays), and a screenshot added afterwards.
+        requests.markSubmitted(referrer, f.requestId(), null);
+        entityManager.flush();
+        entityManager.clear();
+        Instant submittedAt = responses.findById(f.responseId()).orElseThrow().getSubmittedAt();
+        requests.markSubmitted(referrer, f.requestId(), screenshot());
+        entityManager.flush();
+        assertEquals(1, count("referral_submission_evidence", "response_id = ? AND review_status = 'pending' "
+                + "AND uploaded_with_submission = FALSE", f.responseId()));
+        entityManager.clear();
+
+        assertEquals("submitted", reject(admin, f.responseId(), "Still not visible.").get("status"));
+        entityManager.flush();
+        entityManager.clear();
+        assertEquals(submittedAt, responses.findById(f.responseId()).orElseThrow().getSubmittedAt());
+    }
+
+    @Test
+    void evidenceRowsFromBeforeTheFlagCountAsSentWithTheSubmission() {
+        Fixture f = acceptedReferral("legacy");
+        // A row written the old way: no uploaded_with_submission column in the insert, as before V13.
+        jdbc.sql("UPDATE referral_request_responses SET status = 'submitted', submitted_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .param(f.responseId()).update();
+        jdbc.sql("INSERT INTO referral_submission_evidence (response_id, filename, content_type, size_bytes, sha256, data, uploaded_at) "
+                + "VALUES (?, 'old.png', 'image/png', ?, ?, ?, CURRENT_TIMESTAMP(6))")
+                .params(f.responseId(), ScreenshotFixtures.PNG.length, "a".repeat(64), ScreenshotFixtures.PNG).update();
+        entityManager.clear();
+        assertEquals(1, count("referral_submission_evidence", "response_id = ? AND uploaded_with_submission = TRUE", f.responseId()));
+
+        // So rejecting it keeps the existing behaviour: the referral goes back to the referrer.
+        assertEquals("accepted", reject(adminAuthentication(f.suffix()), f.responseId(), "Not visible.").get("status"));
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    void concurrentReviewsAndUploadsNeverRevertALaterScreenshotsSubmission() throws Exception {
+        // Committed for real, so the threads race on the same rows and locks.
+        Fixture race = acceptedReferral("race");
+        Fixture upload = acceptedReferral("raceup");
+        try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
+            for (Fixture f : List.of(race, upload)) {
+                requests.markSubmitted(authentication(f.referrerEmail(), "Referrer"), f.requestId(), null);
+                requests.markSubmitted(authentication(f.referrerEmail(), "Referrer"), f.requestId(), screenshot());
+            }
+            String raceSubmittedAt = column("referral_request_responses", "submitted_at", race.responseId());
+            String uploadSubmittedAt = column("referral_request_responses", "submitted_at", upload.responseId());
+            var raceAdmin = adminAuthentication(race.suffix());
+            var uploadAdmin = adminAuthentication(upload.suffix());
+
+            // Two admins review the same later screenshot at once: exactly one review wins.
+            String sha = column("referral_submission_evidence", "sha256", race.responseId(), "response_id");
+            CyclicBarrier start = new CyclicBarrier(2);
+            Future<String> approved = executor.submit(() -> attempt(start, () -> reviews.approve(raceAdmin, race.responseId(), sha)));
+            Future<String> rejected = executor.submit(() -> attempt(start, () -> reviews.reject(raceAdmin, race.responseId(), "Not visible.", sha)));
+            List<String> outcomes = List.of(approved.get(30, TimeUnit.SECONDS), rejected.get(30, TimeUnit.SECONDS));
+            assertEquals(1, outcomes.stream().filter("ok"::equals).count(), outcomes.toString());
+            assertTrue(outcomes.contains("409"), outcomes.toString());
+            String raceStatus = column("referral_request_responses", "status", race.responseId());
+            assertTrue(Set.of("confirmed", "submitted").contains(raceStatus), raceStatus);
+            assertEquals(raceSubmittedAt, column("referral_request_responses", "submitted_at", race.responseId()));
+
+            // A rejection and a new upload at once: whichever goes first, the referral stays submitted.
+            String uploadSha = column("referral_submission_evidence", "sha256", upload.responseId(), "response_id");
+            CyclicBarrier together = new CyclicBarrier(2);
+            Future<String> rejecting = executor.submit(() -> attempt(together,
+                    () -> reviews.reject(uploadAdmin, upload.responseId(), "Not visible.", uploadSha)));
+            Future<String> uploading = executor.submit(() -> attempt(together, () -> requests.markSubmitted(
+                    authentication(upload.referrerEmail(), "Referrer"), upload.requestId(),
+                    ScreenshotFixtures.upload("again.jpg", ScreenshotFixtures.JPEG))));
+            assertEquals("ok", rejecting.get(30, TimeUnit.SECONDS));
+            assertEquals("ok", uploading.get(30, TimeUnit.SECONDS));
+            assertEquals("submitted", column("referral_request_responses", "status", upload.responseId()));
+            assertEquals(uploadSubmittedAt, column("referral_request_responses", "submitted_at", upload.responseId()));
+            assertEquals(1, count("referral_submission_evidence", "response_id = ? AND uploaded_with_submission = FALSE",
+                    upload.responseId()));
+        } finally {
+            for (Fixture f : List.of(race, upload)) {
+                jdbc.sql("DELETE FROM referrals WHERE referrer_id = ?").param(f.referrerId()).update();
+                jdbc.sql("DELETE FROM users WHERE email IN (?, ?, ?)")
+                        .params(f.seekerEmail(), f.referrerEmail(), "admin-" + f.suffix() + "@example.test").update();
+                jdbc.sql("DELETE FROM companies WHERE id = ?").param(f.companyId()).update();
+            }
+        }
+    }
+
+    /** Runs one side of a race: "ok", or the HTTP status it was refused with. */
+    private static String attempt(CyclicBarrier start, java.util.concurrent.Callable<?> action) throws Exception {
+        start.await(10, TimeUnit.SECONDS);
+        try {
+            action.call();
+            return "ok";
+        } catch (ResponseStatusException e) {
+            return String.valueOf(e.getStatusCode().value());
+        }
+    }
+
+    /** One column of one row, as text, so values can be compared before and after without entity caching. */
+    private String column(String table, String column, long id) {
+        return column(table, column, id, "id");
+    }
+
+    private String column(String table, String column, long id, String keyColumn) {
+        return jdbc.sql("SELECT CAST(" + column + " AS CHAR) FROM " + table + " WHERE " + keyColumn + " = ?")
+                .param(id).query(String.class).single();
     }
 
     @Test

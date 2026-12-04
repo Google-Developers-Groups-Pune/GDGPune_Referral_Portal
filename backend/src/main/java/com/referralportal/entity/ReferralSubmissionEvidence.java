@@ -42,6 +42,13 @@ public class ReferralSubmissionEvidence {
     @Column(name = "uploaded_at", nullable = false)
     private Instant uploadedAt;
 
+    /**
+     * True when this screenshot was sent together with marking the referral submitted; false when it was added later
+     * to a referral already submitted without one. Decides what rejecting it does (see ReferralEvidenceReviewService).
+     */
+    @Column(name = "uploaded_with_submission", nullable = false)
+    private boolean uploadedWithSubmission = true;
+
     @Column(name = "review_status", nullable = false, length = 20)
     private String reviewStatus = PENDING;
 
@@ -109,6 +116,14 @@ public class ReferralSubmissionEvidence {
 
     public void setUploadedAt(Instant uploadedAt) {
         this.uploadedAt = uploadedAt;
+    }
+
+    public boolean isUploadedWithSubmission() {
+        return uploadedWithSubmission;
+    }
+
+    public void setUploadedWithSubmission(boolean uploadedWithSubmission) {
+        this.uploadedWithSubmission = uploadedWithSubmission;
     }
 
     public String getReviewStatus() {

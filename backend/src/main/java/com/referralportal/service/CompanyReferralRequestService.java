@@ -383,7 +383,7 @@ public class CompanyReferralRequestService {
             if (screenshot != null) {
                 ReferralSubmissionEvidence existing = evidenceRows.findByIdForUpdate(response.getId()).orElse(null);
                 if (existing == null || ReferralSubmissionEvidence.REJECTED.equals(existing.getReviewStatus())) {
-                    saveEvidence(response, screenshot, existing, Instant.now());
+                    saveEvidence(response, screenshot, existing, Instant.now(), false);
                 }
             }
             return Map.of("status", response.getStatus());
@@ -401,7 +401,7 @@ public class CompanyReferralRequestService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "You have already referred this person at your company.");
         }
         if (screenshot != null) {
-            saveEvidence(response, screenshot, evidenceRows.findByIdForUpdate(response.getId()).orElse(null), now);
+            saveEvidence(response, screenshot, evidenceRows.findByIdForUpdate(response.getId()).orElse(null), now, true);
         }
         response.setStatus("submitted");
         response.setSubmittedAt(now);
@@ -410,8 +410,13 @@ public class CompanyReferralRequestService {
         return Map.of("status", response.getStatus());
     }
 
-    /** Stores the screenshot for admin review. A screenshot rejected earlier is replaced, so the admin always reviews the latest upload. */
-    private void saveEvidence(ReferralRequestResponse response, Screenshot screenshot, ReferralSubmissionEvidence existing, Instant now) {
+    /**
+     * Stores the screenshot for admin review. A screenshot rejected earlier is replaced, so the admin always reviews
+     * the latest upload. {@code withSubmission} records whether it came with marking the referral submitted or was
+     * added afterwards, which is what decides the outcome of a rejection.
+     */
+    private void saveEvidence(ReferralRequestResponse response, Screenshot screenshot, ReferralSubmissionEvidence existing,
+            Instant now, boolean withSubmission) {
         ReferralSubmissionEvidence evidence = existing != null ? existing : new ReferralSubmissionEvidence();
         evidence.setResponseId(response.getId());
         evidence.setFilename(screenshot.filename());
@@ -420,6 +425,7 @@ public class CompanyReferralRequestService {
         evidence.setSha256(screenshot.sha256());
         evidence.setData(screenshot.data());
         evidence.setUploadedAt(now);
+        evidence.setUploadedWithSubmission(withSubmission);
         evidence.setReviewStatus(ReferralSubmissionEvidence.PENDING);
         evidence.setReviewedBy(null);
         evidence.setReviewedAt(null);
