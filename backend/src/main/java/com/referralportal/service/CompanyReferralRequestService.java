@@ -351,9 +351,11 @@ public class CompanyReferralRequestService {
     }
 
     /**
-     * The referrer marks the referral submitted by uploading a screenshot as evidence. The response then waits
-     * for an admin to review it (see {@link ReferralEvidenceReviewService}); only approval confirms the
-     * referral, records it in {@code referrals} and may award the referrer a credit.
+     * The referrer marks the referral submitted, optionally with a screenshot as evidence. With a screenshot the
+     * response waits for an admin to review it (see {@link ReferralEvidenceReviewService}); only approval confirms
+     * the referral, records it in {@code referrals} and may award the referrer a credit. Without one the referral
+     * is submitted but unverified: the seeker sees it as submitted, and nothing is confirmed or credited until the
+     * referrer uploads a screenshot later (another call here) and an admin approves it.
      *
      * <p>READ_COMMITTED for the same reason as {@link #create}: resolving the user reads before the request lock,
      * and under REPEATABLE_READ the status checks would use that older snapshot, so an upload that waited for the
@@ -362,9 +364,28 @@ public class CompanyReferralRequestService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Map<String, Object> markSubmitted(Authentication authentication, long requestId, MultipartFile screenshotFile) {
         long referrerId = users.current(authentication).id();
-        Screenshot screenshot = ScreenshotImages.read(screenshotFile);
+        // No file part (or an unfilled file field, which has no file name) means no screenshot. A file that was
+        // actually chosen but is empty is a mistake, not a choice to skip the screenshot, so it is refused.
+        boolean hasScreenshot = screenshotFile != null
+                && !(screenshotFile.isEmpty() && blank(screenshotFile.getOriginalFilename()));
+        if (hasScreenshot && screenshotFile.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The screenshot file is empty. Choose it again, or mark the referral submitted without one.");
+        }
+        Screenshot screenshot = hasScreenshot ? ScreenshotImages.read(screenshotFile) : null;
         ReferralRequestResponse response = ownedResponse(requestId, referrerId, true);
-        if ("submitted".equals(response.getStatus()) || "confirmed".equals(response.getStatus())) {
+        if ("confirmed".equals(response.getStatus())) {
+            return Map.of("status", response.getStatus());
+        }
+        if ("submitted".equals(response.getStatus())) {
+            // Already submitted. A screenshot is taken only if none is waiting for review, i.e. the referral was
+            // submitted without one (or its earlier one was rejected); otherwise this stays a no-op as before.
+            if (screenshot != null) {
+                ReferralSubmissionEvidence existing = evidenceRows.findByIdForUpdate(response.getId()).orElse(null);
+                if (existing == null || ReferralSubmissionEvidence.REJECTED.equals(existing.getReviewStatus())) {
+                    saveEvidence(response, screenshot, existing, Instant.now(), false);
+                }
+            }
             return Map.of("status", response.getStatus());
         }
         if (!"accepted".equals(response.getStatus())) {
@@ -379,9 +400,24 @@ public class CompanyReferralRequestService {
                 || responses.existsOtherSubmission(referrerId, seekerId, companyId, response.getId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "You have already referred this person at your company.");
         }
-        // A screenshot rejected earlier is replaced, so the admin always reviews the latest upload.
-        ReferralSubmissionEvidence evidence = evidenceRows.findByIdForUpdate(response.getId())
-                .orElseGet(ReferralSubmissionEvidence::new);
+        if (screenshot != null) {
+            saveEvidence(response, screenshot, evidenceRows.findByIdForUpdate(response.getId()).orElse(null), now, true);
+        }
+        response.setStatus("submitted");
+        response.setSubmittedAt(now);
+        responses.save(response);
+        notifications.submitted(response.getRequest(), response, screenshot != null);
+        return Map.of("status", response.getStatus());
+    }
+
+    /**
+     * Stores the screenshot for admin review. A screenshot rejected earlier is replaced, so the admin always reviews
+     * the latest upload. {@code withSubmission} records whether it came with marking the referral submitted or was
+     * added afterwards, which is what decides the outcome of a rejection.
+     */
+    private void saveEvidence(ReferralRequestResponse response, Screenshot screenshot, ReferralSubmissionEvidence existing,
+            Instant now, boolean withSubmission) {
+        ReferralSubmissionEvidence evidence = existing != null ? existing : new ReferralSubmissionEvidence();
         evidence.setResponseId(response.getId());
         evidence.setFilename(screenshot.filename());
         evidence.setContentType(screenshot.contentType());
@@ -389,16 +425,12 @@ public class CompanyReferralRequestService {
         evidence.setSha256(screenshot.sha256());
         evidence.setData(screenshot.data());
         evidence.setUploadedAt(now);
+        evidence.setUploadedWithSubmission(withSubmission);
         evidence.setReviewStatus(ReferralSubmissionEvidence.PENDING);
         evidence.setReviewedBy(null);
         evidence.setReviewedAt(null);
         evidence.setReviewNote(null);
         evidenceRows.save(evidence);
-        response.setStatus("submitted");
-        response.setSubmittedAt(now);
-        responses.save(response);
-        notifications.submitted(response.getRequest(), response);
-        return Map.of("status", response.getStatus());
     }
 
     private ReferralRequestResponse ownedResponse(long requestId, long referrerId, boolean requireAccepted) {
@@ -414,6 +446,11 @@ public class CompanyReferralRequestService {
 
     private SeekerRequest seekerRequest(CompanyReferralRequest request) {
         List<ReferralRequestResponse> all = responses.findByRequestIdOrderByCreatedAt(request.getId());
+        List<Long> submittedIds = all.stream().filter(response -> "submitted".equals(response.getStatus()))
+                .map(ReferralRequestResponse::getId).toList();
+        Set<Long> awaitingReview = submittedIds.isEmpty() ? Set.of() : evidenceRows.findReviewStates(submittedIds).stream()
+                .filter(review -> ReferralSubmissionEvidence.PENDING.equals(review.getReviewStatus()))
+                .map(ReviewState::getResponseId).collect(Collectors.toSet());
         List<SeekerResponse> accepted = all.stream()
                 .filter(response -> response.getAcceptedAt() != null)
                 .map(response -> {
@@ -424,7 +461,7 @@ public class CompanyReferralRequestService {
                             profile == null ? null : profile.getJobTitle(),
                             response.isShareReferrerEmail() && profile != null ? profile.getWorkEmail() : null,
                             referrerPhone, time(response.getAcceptedAt()), time(response.getSubmittedAt()),
-                            time(response.getConfirmedAt()));
+                            time(response.getConfirmedAt()), awaitingReview.contains(response.getId()));
                 }).toList();
         int pending = (int) all.stream().filter(response -> "pending".equals(response.getStatus())).count();
         int declined = (int) all.stream().filter(response -> "declined".equals(response.getStatus())).count();

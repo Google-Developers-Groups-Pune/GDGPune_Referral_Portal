@@ -53,9 +53,10 @@ public class ReferralNotificationService {
     }
 
     @Transactional
-    public void submitted(CompanyReferralRequest request, ReferralRequestResponse response) {
+    public void submitted(CompanyReferralRequest request, ReferralRequestResponse response, boolean withScreenshot) {
+        // "screenshot" tells the seeker's notification whether an admin is now verifying the referral.
         save(request.getSeeker(), "referral_submitted", Map.of("requestId", request.getId(),
-                "responseId", response.getId(), "company", request.getCompany().getName()));
+                "responseId", response.getId(), "company", request.getCompany().getName(), "screenshot", withScreenshot));
     }
 
     /** An admin approved the referrer's screenshot. */
@@ -74,18 +75,26 @@ public class ReferralNotificationService {
                 "roleTitle", request.getRoleTitle()));
     }
 
-    /** An admin rejected the screenshot; the referrer has to upload a new one. */
+    /**
+     * An admin rejected the screenshot. Usually the referrer has to upload a new one within the fresh four-day
+     * window; when the referral was submitted before the screenshot ({@code staysSubmitted}) it remains submitted
+     * and a new screenshot is only needed to get it verified.
+     */
     @Transactional
-    public void evidenceRejected(ReferralRequestResponse response, String reason) {
+    public void evidenceRejected(ReferralRequestResponse response, String reason, boolean staysSubmitted) {
         CompanyReferralRequest request = response.getRequest();
         User referrer = response.getReferrer();
         save(referrer, "referral_evidence_rejected", Map.of("requestId", request.getId(),
-                "responseId", response.getId(), "company", request.getCompany().getName(), "reason", reason));
+                "responseId", response.getId(), "company", request.getCompany().getName(), "reason", reason,
+                "staysSubmitted", staysSubmitted));
         if (!"demo".equals(referrer.getAuthProvider()) && referrer.getReferrerProfile() != null) {
             send(referrer.getReferrerProfile().getWorkEmail(), "Upload a new referral screenshot",
                 "Your screenshot for the " + request.getRoleTitle() + " referral could not be verified.\n\n"
                     + "Reason: " + reason + "\n\n"
-                    + "Upload a new screenshot within 4 days in Referral Portal: " + pageUrl());
+                    + (staysSubmitted
+                        ? "The referral stays submitted. To get it verified, upload a new screenshot in Referral Portal: "
+                        : "Upload a new screenshot within 4 days in Referral Portal: ")
+                    + pageUrl());
         }
     }
 

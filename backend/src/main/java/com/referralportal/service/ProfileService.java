@@ -19,6 +19,8 @@ import static com.referralportal.dto.ProfileDtos.ProfileView;
 public class ProfileService {
 
     private static final Set<String> LEVELS = Set.of("student", "fresher", "1-3", "3-6", "6+");
+    /** Distinct skills (case-insensitive) a profile may list. Keep in step with MAX_SKILLS in Profile.tsx. */
+    static final int MAX_SKILLS = 20;
 
     @Autowired
     private UserService users;
@@ -35,7 +37,7 @@ public class ProfileService {
         if (!LEVELS.contains(input.experienceLevel())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Pick an experience level.");
         }
-        List<String> skills = ChipLists.clean(input.skills(), 12, "skills");
+        List<String> skills = ChipLists.clean(input.skills(), MAX_SKILLS, "skills");
         List<String> roles = ChipLists.clean(input.rolesWanted(), 6, "roles");
         profiles.save(user.id(), input, skills, roles);
         return Map.of("saved", true);

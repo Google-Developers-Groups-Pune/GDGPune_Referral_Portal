@@ -44,6 +44,8 @@ export type SeekerResponse = {
   acceptedAt: string | null
   submittedAt: string | null
   confirmedAt: string | null
+  /** True while the referrer's submission screenshot waits for admin review. */
+  verificationPending: boolean
 }
 
 export type SeekerReferralRequest = {
@@ -236,10 +238,13 @@ export async function uploadResume(file: File): Promise<void> {
   }
 }
 
-/** Marks an accepted referral submitted, with the screenshot an admin will verify. */
-export async function submitReferralScreenshot(requestId: number, file: File): Promise<void> {
+/**
+ * Marks an accepted referral submitted. The screenshot is optional: with one an admin verifies the referral;
+ * without one it is submitted but unverified, and calling this again later with a screenshot sends it for review.
+ */
+export async function submitReferralScreenshot(requestId: number, file: File | null): Promise<void> {
   const form = new FormData()
-  form.set('screenshot', file)
+  if (file) form.set('screenshot', file)
   const res = await fetch(`/api/referral-requests/${requestId}/submitted`, {
     method: 'POST',
     credentials: 'include',
@@ -247,7 +252,7 @@ export async function submitReferralScreenshot(requestId: number, file: File): P
     body: form,
   })
   if (!res.ok) {
-    let message = 'Could not upload the screenshot.'
+    let message = file ? 'Could not upload the screenshot.' : 'Could not mark the referral submitted.'
     try {
       const data = await res.json()
       if (data?.message) message = data.message

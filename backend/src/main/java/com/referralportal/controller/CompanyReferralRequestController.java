@@ -81,7 +81,10 @@ public class CompanyReferralRequestController {
         return referralRequests.continueWithOtherReferrers(auth, requestId);
     }
 
-    /** Multipart: {@code screenshot} is the evidence an admin reviews before the referral is confirmed. */
+    /**
+     * Multipart: the optional {@code screenshot} is the evidence an admin reviews before the referral is confirmed.
+     * Without it the referral is marked submitted but stays unverified until a screenshot is sent here later.
+     */
     @PostMapping(path = "/referral-requests/{requestId}/submitted", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public Map<String, Object> submitted(Authentication auth, @PathVariable long requestId,
             @RequestParam(value = "screenshot", required = false) MultipartFile screenshot) {

@@ -202,20 +202,30 @@ public class ReferralEvidenceReviewService {
         ReferralSubmissionEvidence evidence = locked.evidence();
         Instant now = Instant.now();
 
+        // Recorded when the screenshot was stored, not inferred from timestamps: one added after the referral was
+        // marked submitted never takes that submission back.
+        boolean submittedBeforeScreenshot = !evidence.isUploadedWithSubmission();
         evidence.setReviewStatus(ReferralSubmissionEvidence.REJECTED);
         evidence.setReviewedBy(admin);
         evidence.setReviewedAt(now);
         evidence.setReviewNote(reason.length() > 500 ? reason.substring(0, 500) : reason);
         evidenceRows.save(evidence);
 
-        // Back to the referrer with a fresh assignment window: reminders and the four-day timeout restart.
-        response.setStatus("accepted");
-        response.setSubmittedAt(null);
-        response.setAcceptedAt(now);
-        response.setRemindersSent((short) 0);
-        response.setLastRemindedAt(null);
-        responses.save(response);
-        notifications.evidenceRejected(response, evidence.getReviewNote());
+        if (!submittedBeforeScreenshot) {
+            // The submission rested on this screenshot: back to the referrer with a fresh assignment window
+            // (reminders and the four-day timeout restart).
+            response.setStatus("accepted");
+            response.setSubmittedAt(null);
+            response.setAcceptedAt(now);
+            response.setRemindersSent((short) 0);
+            response.setLastRemindedAt(null);
+            responses.save(response);
+        }
+        // Otherwise the referral was marked submitted on its own, without a screenshot, and this one only asked for
+        // verification. Submission and verification are separate: the referral stays submitted (keeping its
+        // submitted_at, accepted_at and reminders, so no deadline restarts); only the screenshot is rejected, and
+        // the referrer may upload another.
+        notifications.evidenceRejected(response, evidence.getReviewNote(), submittedBeforeScreenshot);
         return Map.of("status", response.getStatus());
     }
 

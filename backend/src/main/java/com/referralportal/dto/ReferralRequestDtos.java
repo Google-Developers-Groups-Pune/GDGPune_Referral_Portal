@@ -22,7 +22,9 @@ public final class ReferralRequestDtos {
     public record AcceptRequest(@NotNull Boolean shareReferrerEmail, @NotNull Boolean shareReferrerPhone) {}
 
     public record SeekerResponse(long responseId, String status, String referrerName, String referrerTitle,
-            String referrerEmail, String referrerPhone, String acceptedAt, String submittedAt, String confirmedAt) {}
+            String referrerEmail, String referrerPhone, String acceptedAt, String submittedAt, String confirmedAt,
+            /** True while the referrer's submission screenshot waits for admin review. */
+            boolean verificationPending) {}
 
     public record SeekerRequest(long id, String companyName, String roleTitle, String jobUrl, String seekerNote,
             String status, String createdAt, String expiresAt, int pendingCount, int declinedCount,

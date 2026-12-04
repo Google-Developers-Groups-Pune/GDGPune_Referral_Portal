@@ -2,9 +2,11 @@ package com.referralportal.service;
 
 import com.referralportal.entity.CompanyReferralRequest;
 import com.referralportal.entity.ReferralRequestResponse;
+import com.referralportal.entity.ReferralSubmissionEvidence;
 import com.referralportal.repository.jpa.CompanyReferralRequestJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResponseJpaRepository;
 import com.referralportal.repository.jpa.ReferralRequestResumeJpaRepository;
+import com.referralportal.repository.jpa.ReferralSubmissionEvidenceJpaRepository;
 import com.referralportal.repository.jpa.PendingPasswordRegistrationJpaRepository;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -28,6 +30,7 @@ public class ReferralRequestMaintenance {
     private final ReferralRequestBudget budget;
     private final ReferralNotificationService notifications;
     private final ReferralRequestResumeJpaRepository requestResumes;
+    private final ReferralSubmissionEvidenceJpaRepository evidenceRows;
     private final PendingPasswordRegistrationJpaRepository pendingPasswordRegistrations;
     private final TransactionTemplate transactions;
     private final boolean retryReminderFailures;
@@ -36,6 +39,7 @@ public class ReferralRequestMaintenance {
     public ReferralRequestMaintenance(CompanyReferralRequestJpaRepository requests,
             ReferralRequestResponseJpaRepository responses, ReferralRequestBudget budget,
             ReferralNotificationService notifications, ReferralRequestResumeJpaRepository requestResumes,
+            ReferralSubmissionEvidenceJpaRepository evidenceRows,
             PendingPasswordRegistrationJpaRepository pendingPasswordRegistrations,
             TransactionTemplate transactions,
             @Value("${app.referral-reminder-retry-enabled:false}") boolean retryReminderFailures,
@@ -45,6 +49,7 @@ public class ReferralRequestMaintenance {
         this.budget = budget;
         this.notifications = notifications;
         this.requestResumes = requestResumes;
+        this.evidenceRows = evidenceRows;
         this.pendingPasswordRegistrations = pendingPasswordRegistrations;
         this.transactions = transactions;
         this.retryReminderFailures = retryReminderFailures;
@@ -89,11 +94,15 @@ public class ReferralRequestMaintenance {
         List<ReferralRequestResponse> requestResponses = responses.findByRequestIdOrderByCreatedAt(request.getId());
         boolean hasAccepted = requestResponses.stream().anyMatch(response ->
             java.util.Set.of("accepted", "submitted", "confirmed").contains(response.getStatus()));
-        // A submitted referral is not final until an admin approves its screenshot; a rejection hands it back to
-        // the referrer. Keep the other referrers' invitations until then, so the seeker can still continue.
-        boolean hasActiveAssignment = requestResponses.stream().anyMatch(response ->
-            ("accepted".equals(response.getStatus()) && response.getSubmittedAt() == null)
-                || "submitted".equals(response.getStatus()));
+        // A submitted referral is not final while an admin is reviewing its screenshot; a rejection hands it back
+        // to the referrer. Keep the other referrers' invitations until then, so the seeker can still continue.
+        // One submitted without a screenshot has nothing under review, so it does not hold them open.
+        List<Long> submittedIds = requestResponses.stream().filter(response -> "submitted".equals(response.getStatus()))
+            .map(ReferralRequestResponse::getId).toList();
+        boolean screenshotUnderReview = !submittedIds.isEmpty() && evidenceRows.findReviewStates(submittedIds).stream()
+            .anyMatch(review -> ReferralSubmissionEvidence.PENDING.equals(review.getReviewStatus()));
+        boolean hasActiveAssignment = screenshotUnderReview || requestResponses.stream().anyMatch(response ->
+            "accepted".equals(response.getStatus()) && response.getSubmittedAt() == null);
         request.setStatus(hasAccepted ? "closed" : "expired");
         request.setClosedAt(now);
         if (!hasActiveAssignment) {
